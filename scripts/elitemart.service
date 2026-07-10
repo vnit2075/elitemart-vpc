@@ -1,0 +1,18 @@
+[Unit]
+Description=EliteMart Premium E-Commerce Application
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/opt/elitemart
+EnvironmentFile=/opt/elitemart/elitemart.env
+ExecStart=/usr/bin/java -jar /opt/elitemart/elitemart.jar
+SuccessExitStatus=143
+StandardOutput=syslog
+StandardError=syslog
+SyslogIdentifier=elitemart
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
