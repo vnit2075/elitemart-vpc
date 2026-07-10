@@ -14,8 +14,8 @@ pipeline {
         // Deployment Path on App Server
         DEPLOY_PATH = '/opt/elitemart'
         
-        // RDS Database Host/Endpoint (Get this from Terraform outputs)
-        DB_HOST = 'YOUR_RDS_DATABASE_ADDRESS'
+        // Private IP of the self-hosted EC2 Database Server
+        DB_HOST = 'YOUR_DB_SERVER_PRIVATE_IP'
         DB_NAME = 'elitemart_db'
         DB_USER = 'elitemart'
         DB_PASS = 'elitemart123'

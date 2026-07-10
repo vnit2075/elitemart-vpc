@@ -2,7 +2,7 @@
 
 This project contains the complete codebase, Jenkins configuration, and VM initialization scripts to host the **EliteMart** Premium E-Commerce Application on AWS using secure VPC subnets:
 - **Application Server (EC2)**: Deployed in a **Public Subnet** to accept public traffic on port `80` (HTTP) and `8080`.
-- **Database (RDS MySQL)**: Deployed in a **Private Subnet** to ensure database isolation. It only accepts traffic from the Application Server on port `3306`.
+- **Database Server (EC2)**: Deployed in a **Private Subnet** to ensure database isolation. It runs MySQL and accepts traffic *only* from the Application Server on port `3306`.
 - **CI/CD Pipeline**: Managed by **Jenkins** to pull code, build the Java JAR, copy it to the application server via SSH, and restart the application service.
 
 ---
@@ -14,20 +14,20 @@ graph TD
     subgraph AWS Cloud [AWS Cloud]
         subgraph VPC [VPC - 10.0.0.0/16]
             subgraph PublicSubnet [Public Subnet - 10.0.1.0/24]
-                EC2[EC2 App Server: EliteMart]
+                EC2_App[EC2 App Server: EliteMart]
             end
             
-            subgraph PrivateSubnets [Private Subnets - 10.0.2.0/24 & 10.0.3.0/24]
-                RDS[(RDS MySQL Database)]
+            subgraph PrivateSubnet [Private Subnet - 10.0.2.0/24]
+                EC2_DB[EC2 DB Server: MySQL]
             end
         end
         IGW[Internet Gateway]
     end
 
     Internet((Public Users)) --> IGW
-    IGW --> EC2
-    EC2 -->|Port 3306| RDS
-    Jenkins[Jenkins CI/CD] -->|Port 22 SSH / SCP| EC2
+    IGW --> EC2_App
+    EC2_App -->|Port 3306| EC2_DB
+    Jenkins[Jenkins CI/CD] -->|Port 22 SSH / SCP| EC2_App
 ```
 
 ---
@@ -42,6 +42,7 @@ graph TD
 ├── admincredentials        # Credentials to log in to application admin panel
 └── scripts/                # Configuration and setup scripts
     ├── setup-app-server.sh # EC2 User Data script to install Java 17 and systemd
+    ├── setup-db-server.sh  # EC2 User Data script to install & configure MySQL Server
     └── elitemart.service   # systemd unit template for EliteMart
 ```
 
@@ -74,8 +75,7 @@ graph TD
 4. Create **Subnets**:
    - Go to **Subnets** and click **Create subnet** (Select `elitemart-vpc`).
    - **Subnet 1 (Public)**: Name = `elitemart-public-subnet`, AZ = `us-east-1a`, CIDR = `10.0.1.0/24`.
-   - **Subnet 2 (Private 1)**: Name = `elitemart-private-subnet-1`, AZ = `us-east-1a`, CIDR = `10.0.2.0/24`.
-   - **Subnet 3 (Private 2)**: Name = `elitemart-private-subnet-2`, AZ = `us-east-1b`, CIDR = `10.0.3.0/24` *(RDS requires a subnet group spanning at least two Availability Zones)*.
+   - **Subnet 2 (Private)**: Name = `elitemart-private-subnet`, AZ = `us-east-1a`, CIDR = `10.0.2.0/24`.
 5. Enable Auto-Assign Public IP for Public Subnet:
    - Select `elitemart-public-subnet`, click **Actions** -> **Edit subnet settings**, check **Enable auto-assign public IPv4 address**, and click **Save**.
 6. Configure Route Tables:
@@ -102,55 +102,47 @@ graph TD
      - **Name**: `elitemart-db-sg`
      - **VPC**: `elitemart-vpc`
      - **Inbound Rules**:
-       - MySQL/Aurora (Port `3306`) from Source = `elitemart-app-sg` (Select the security group name/ID).
+       - MySQL/Aurora (Port `3306`) from Source = `elitemart-app-sg` (Select the App SG ID).
+       - SSH (Port `22`) from Source = `elitemart-app-sg` (To allow administration access from the app instance).
      - **Outbound Rules**: Keep default (All traffic to `0.0.0.0/0`).
 
 ---
 
-### Step 3: Launch RDS MySQL Database (Private Subnet)
+### Step 3: Launch Database Server (EC2 DB in Private Subnet)
 
-1. Navigate to the **RDS Dashboard** in AWS Console.
-2. Create DB Subnet Group:
-   - Click **Subnet groups** -> **Create DB subnet group**.
-   - **Name**: `elitemart-db-subnet-group`
-   - **VPC**: Select `elitemart-vpc`.
-   - **Add subnets**: Select availability zones `us-east-1a` and `us-east-1b`. Check the subnets with CIDRs `10.0.2.0/24` and `10.0.3.0/24`. Click **Create**.
-3. Create Database:
-   - Click **Databases** -> **Create database**.
-   - **Choose a database creation method**: Standard create.
-   - **Engine options**: MySQL (Version 8.0.x is recommended).
-   - **Templates**: Free Tier (to avoid charges).
-   - **DB instance identifier**: `elitemart-mysql`
-   - **Credentials Settings**:
-     - Master username: `elitemart`
-     - Master password: `elitemart123`
-   - **Connectivity**:
-     - Virtual private cloud (VPC): `elitemart-vpc`
-     - DB Subnet Group: `elitemart-db-subnet-group`
-     - Public access: **No** (Ensures it is inside the private subnet).
-     - VPC security group: Choose existing, select `elitemart-db-sg` and remove the default one.
-   - **Additional configuration** -> **Initial database name**: `elitemart_db`.
-   - Click **Create database**.
-   - Once the DB is created, copy the **Endpoint** (e.g. `elitemart-mysql.xxxxxx.us-east-1.rds.amazonaws.com`).
+1. Navigate to the **EC2 Dashboard** and click **Launch instance**:
+   - **Name**: `elitemart-db-server`
+   - **AMI**: Ubuntu Server 22.04 LTS (64-bit x86).
+   - **Instance type**: `t2.micro` or `t3.micro` (Free Tier).
+   - **Key pair**: Create/select your SSH private key pair (e.g., `elitemart-key.pem`).
+   - **Network settings**:
+     - VPC: `elitemart-vpc`
+     - Subnet: `elitemart-private-subnet`
+     - Auto-assign public IP: Disable (Keeps it internal).
+     - Firewall (security groups): Select existing security group `elitemart-db-sg`.
+   - **Advanced details** (Scroll to the bottom):
+     - In the **User data** box, paste the contents of the [setup-db-server.sh](file:///Users/apple/.gemini/antigravity/scratch/elitemart-vpc/scripts/setup-db-server.sh) script to automatically install and configure MySQL Server.
+2. Click **Launch instance**.
+3. Once running, copy the **Private IPv4 address** of the database instance (e.g. `10.0.2.15`).
 
 ---
 
-### Step 4: Launch EC2 Application Server (Public Subnet)
+### Step 4: Launch Application Server (EC2 App in Public Subnet)
 
 1. Navigate to the **EC2 Dashboard** and click **Launch instance**:
    - **Name**: `elitemart-app-server`
-   - **Application and OS Images (AMI)**: Ubuntu Server 22.04 LTS (64-bit x86).
-   - **Instance type**: `t3.micro` or `t2.micro` (Free Tier).
-   - **Key pair**: Create/select your SSH private key pair (e.g., `elitemart-key.pem`).
+   - **AMI**: Ubuntu Server 22.04 LTS (64-bit x86).
+   - **Instance type**: `t2.micro` or `t3.micro` (Free Tier).
+   - **Key pair**: Select the same SSH private key pair.
    - **Network settings**:
      - VPC: `elitemart-vpc`
      - Subnet: `elitemart-public-subnet`
      - Auto-assign public IP: Enable.
      - Firewall (security groups): Select existing security group `elitemart-app-sg`.
-   - **Advanced details** (Scroll to the very bottom):
-     - In the **User data** box, paste the complete contents of the [setup-app-server.sh](file:///Users/apple/.gemini/antigravity/scratch/elitemart-vpc/scripts/setup-app-server.sh) script. This will automatically install Java 17 and configure the systemd application service when the VM boots.
+   - **Advanced details** (Scroll to the bottom):
+     - In the **User data** box, paste the contents of the [setup-app-server.sh](file:///Users/apple/.gemini/antigravity/scratch/elitemart-vpc/scripts/setup-app-server.sh) script to automatically install Java 17 and configure the systemd service.
 2. Click **Launch instance**.
-3. Once running, copy the **Public IPv4 address** of the instance (e.g. `54.210.82.11`).
+3. Once running, copy the **Public IPv4 address** of the application instance (e.g. `54.210.82.11`).
 
 ---
 
@@ -163,14 +155,14 @@ graph TD
    - Username: `ubuntu`.
    - Private Key: Paste the contents of your EC2 SSH private key (`.pem` file). Save.
 2. **Update environment block in `Jenkinsfile`**:
-   Open the `Jenkinsfile` in this project and paste your actual IP and DB Host values:
+   Open the `Jenkinsfile` in this project and paste your actual IP values:
    ```groovy
     environment {
         SSH_CREDENTIAL_ID = 'elitemart-ssh-key'
-        APP_SERVER_IP     = 'PASTE_YOUR_EC2_PUBLIC_IP'
+        APP_SERVER_IP     = 'PASTE_YOUR_APP_SERVER_PUBLIC_IP'
         SSH_USER          = 'ubuntu'
         DEPLOY_PATH       = '/opt/elitemart'
-        DB_HOST           = 'PASTE_YOUR_RDS_ENDPOINT'
+        DB_HOST           = 'PASTE_YOUR_DB_SERVER_PRIVATE_IP'
         DB_NAME           = 'elitemart_db'
         DB_USER           = 'elitemart'
         DB_PASS           = 'elitemart123'
@@ -184,5 +176,5 @@ graph TD
    ```
 4. **Trigger build**:
    - Create a Pipeline job in Jenkins pointing to your repository with the script path `Jenkinsfile`.
-   - Run the build. The pipeline will build the jar, copy it to the EC2 server, set the database variables, and start the app as a systemd service.
+   - Run the build. The pipeline will build the jar, copy it to the EC2 server, configure environment variables, and start the app as a systemd service.
    - Access the site at `http://<EC2_PUBLIC_IP>:8080`.
